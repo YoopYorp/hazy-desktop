@@ -1,6 +1,6 @@
 // desktop-bridge.js — Hazy Desktop's code that runs inside Spotify.
-// Served by the Hazy Desktop app and started by the small Spicetify loader
-// (extension/desktop-bridge.js), so it updates with the app — no `spicetify apply`.
+// The Hazy Desktop app installs this as a Spicetify extension and re-installs it
+// itself (spicetify apply) whenever an app update changes it.
 // Streams Spotify's player state, lyrics and queue to the widgets over a local
 // WebSocket, and carries out commands sent back from the widgets.
 

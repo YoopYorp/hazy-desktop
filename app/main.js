@@ -252,45 +252,96 @@ async function findSpicetify() {
 
 // Makes sure Spicetify has the current loader. Only runs `spicetify apply` (which
 // restarts Spotify) when something actually changed — normally just once, ever.
-async function ensureSpicetifyLoader() {
+// The Spotify side is a normal Spicetify extension that contains the whole bridge. The app
+// writes it, registers it and runs `spicetify apply` itself whenever the bridge changes (after
+// an update) or Spotify has dropped it (Spotify updates wipe Spicetify's changes), so nothing
+// is ever manual. Every step and spicetify's own output go to hazy.log.
+const EXT_NAME = "desktop-bridge.js";
+const bridgeCode = () => fs.readFileSync(path.join(__dirname, "bridge", "desktop-bridge.js"), "utf8").replace(/__BRIDGE_VERSION__/g, APP_VERSION);
+const extensionHeader = (code) => `// Hazy Desktop ${APP_VERSION} bridge (${require("crypto").createHash("sha1").update(code).digest("hex").slice(0, 10)})`;
+const extensionCode = () => { const code = bridgeCode(); return extensionHeader(code) + ". Written by the Hazy Desktop app; it replaces this file when it updates.\n" + code; };
+const clean = (t) => String(t || "").replace(/\x1b\[[0-9;]*m/g, "").replace(/\r/g, "").trim();
+const norm = (t) => String(t || "").replace(/\r\n/g, "\n").trim();
+const readText = (f) => { try { return fs.readFileSync(f, "utf8"); } catch (e) { return null; } };
+
+let installing = false;
+async function ensureSpicetifyLoader(force = false) {
   if (process.platform !== "win32") { extensionStatus = "Windows only"; return; }
+  if (installing) return;
+  installing = true;
   try {
     const exe = await findSpicetify();
     if (!exe) { extensionStatus = "Spicetify not found"; return; }
     const cfg = await run(exe, ["-c"], 20000);
-    let configPath = cfg.stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop();
+    let configPath = clean(cfg.stdout).split("\n").map((l) => l.trim()).filter(Boolean).pop();
     if (!configPath || !fs.existsSync(configPath)) configPath = path.join(process.env.APPDATA || "", "spicetify", "config-xpui.ini");
     const extDir = path.join(path.dirname(configPath), "Extensions");
     fs.mkdirSync(extDir, { recursive: true });
+    logLine("extension: spicetify", exe, "config", configPath);
 
-    const loader = fs.readFileSync(path.join(__dirname, "extension", "desktop-bridge.js"), "utf8");
-    const target = path.join(extDir, "desktop-bridge.js");
-    const norm = (t) => t.replace(/\r\n/g, "\n").trim();
-    let changed = false;
-    if (!fs.existsSync(target) || norm(fs.readFileSync(target, "utf8")) !== norm(loader)) {
-      fs.writeFileSync(target, loader);
-      changed = true;
-    }
-    const ini = fs.existsSync(configPath) ? fs.readFileSync(configPath, "utf8") : "";
+    const code = extensionCode();
+    const header = code.split("\n")[0].split(". Written")[0];
+    const stateFile = path.join(app.getPath("userData"), "extension-state.json");
+    let st = {}; try { st = JSON.parse(readText(stateFile) || "{}"); } catch (e) {}
+    if (st.header !== header) st = { header, attempts: 0 };
+    const reasons = [];
+    const target = path.join(extDir, EXT_NAME);
+    if (norm(readText(target)) !== norm(code)) { fs.writeFileSync(target, code); reasons.push("extension file updated"); }
+
+    const ini = readText(configPath) || "";
     const m = ini.match(/^\s*extensions\s*=\s*(.*)$/m);
     const list = m ? m[1].split("|").map((x) => x.trim()).filter(Boolean) : [];
-    if (!list.includes("desktop-bridge.js")) {
-      await run(exe, ["config", "extensions", "desktop-bridge.js"], 30000);
-      changed = true;
+    if (!list.includes(EXT_NAME)) {
+      const r = await run(exe, ["config", "extensions", EXT_NAME], 30000);
+      logLine("extension: spicetify config extensions →", clean(r.stdout + r.stderr) || "(no output)");
+      reasons.push("added to Spicetify's extension list");
     }
-    if (!changed) { extensionStatus = "Installed"; return; }
 
+    // what Spotify itself is running (Spicetify copies extensions into Apps\xpui\extensions)
+    const sm = ini.match(/^\s*spotify_path\s*=\s*(.*)$/m);
+    const spotifyDir = (sm && sm[1].trim()) || path.join(process.env.APPDATA || "", "Spotify");
+    const xpuiDir = path.join(spotifyDir, "Apps", "xpui");
+    const installedFile = path.join(xpuiDir, "extensions", EXT_NAME);
+    const inSpotify = () => (readText(installedFile) || "").includes(header);
+    if (!inSpotify()) {
+      // Don't restart Spotify over and over if its copy can't be confirmed: two automatic tries per version.
+      if (st.attempts < 2) reasons.push(fs.existsSync(xpuiDir) ? "Spotify has an older or no copy" : "Spotify isn't patched by Spicetify (Spotify update?)");
+      else logLine("extension: Spotify's copy still not confirmed after", st.attempts, "tries; not retrying automatically");
+    }
+    if (force) reasons.push("reinstall requested");
+
+    if (!reasons.length) { extensionStatus = inSpotify() ? "Installed" : "Installed (couldn't confirm Spotify's copy – try Reinstall)"; return; }
+    st.attempts++;
+    try { fs.writeFileSync(stateFile, JSON.stringify(st)); } catch (e) {}
+    logLine("extension: applying because", reasons.join(", "));
     extensionStatus = "Updating Spotify (spicetify apply)…";
     sendSettingsState();
     if (tray && tray.displayBalloon) tray.displayBalloon({ title: "Hazy Desktop", content: "Updating the Spotify extension – Spotify will restart once." });
-    const r = await run(exe, ["apply"], 180000);
-    const out = (r.stdout + r.stderr).trim();
-    if (r.err && !/success/i.test(out)) {
-      extensionStatus = "spicetify apply failed: " + (out.split(/\r?\n/).filter(Boolean).pop() || r.err.message);
-    } else extensionStatus = "Installed (just updated)";
+
+    let r = await run(exe, ["apply"], 180000);
+    let out = clean(r.stdout + r.stderr);
+    logLine("extension: spicetify apply exit", r.err ? (r.err.code ?? r.err.message) : 0, "\n" + out.slice(-3000));
+    // After a Spotify update spicetify asks for a fresh backup first; run exactly what it asks for.
+    const ask = out.match(/spicetify\s+((?:restore\s+)?backup(?:\s+apply)?)/i);
+    if (!inSpotify() && ask) {
+      const args = ask[1].toLowerCase().split(/\s+/);
+      if (!args.includes("apply")) args.push("apply");
+      logLine("extension: spicetify asked for", args.join(" "), "- running it");
+      r = await run(exe, args, 240000);
+      out = clean(r.stdout + r.stderr);
+      logLine("extension: spicetify", args.join(" "), "exit", r.err ? (r.err.code ?? r.err.message) : 0, "\n" + out.slice(-3000));
+    }
+
+    if (inSpotify()) extensionStatus = "Installed (just updated – Spotify restarted)";
+    else if (!fs.existsSync(xpuiDir) && !r.err) extensionStatus = "Installed (couldn't confirm Spotify's copy)";
+    else {
+      const last = out.split("\n").filter((l) => /error|fail|warn/i.test(l)).pop() || out.split("\n").filter(Boolean).pop() || (r.err && r.err.message) || "unknown";
+      extensionStatus = "spicetify apply didn't take: " + last;
+    }
   } catch (e) {
     extensionStatus = "Couldn't install: " + e.message;
   } finally {
+    installing = false;
     logLine("extension:", extensionStatus);
     sendSettingsState();
   }
@@ -405,7 +456,7 @@ ipcMain.on("action", (_e, name) => {
   if (name === "reset") resetLayout();
   else if (name === "open-spotify") openSpotify();
   else if (name === "check-updates") checkForUpdates();
-  else if (name === "reinstall-extension") ensureSpicetifyLoader();
+  else if (name === "reinstall-extension") ensureSpicetifyLoader(true);
   else if (name === "quit") app.quit();
   sendSettingsState();
 });
@@ -479,11 +530,12 @@ app.whenReady().then(() => {
   ensureLayout(false);
 
   relay = createRelay({
-    getBridge: () => ({
-      version: APP_VERSION,
-      code: fs.readFileSync(path.join(__dirname, "bridge", "desktop-bridge.js"), "utf8").replace("__BRIDGE_VERSION__", APP_VERSION),
-    }),
-    onStatus: (up, version) => { spotifyConnected = up; if (version !== undefined) extVersion = version; buildMenu(); sendSettingsState(); },
+    getBridge: () => ({ version: APP_VERSION, code: bridgeCode() }),
+    onStatus: (up, version) => {
+      if (up !== spotifyConnected || (version !== undefined && version !== extVersion)) logLine("spotify bridge:", up ? "connected" : "disconnected", version ? "v" + version : "");
+      spotifyConnected = up; if (version !== undefined) extVersion = version; buildMenu(); sendSettingsState();
+    },
+    onLoaderStatus: (state) => { logLine("spotify loader:", state); sendSettingsState(); },
     onError: (e) => {
       dialog.showErrorBox("Hazy Desktop", e.code === "EADDRINUSE"
         ? "Port 8790 is already in use. Close the old relay (relay.py / start-relay.bat) and start Hazy Desktop again."
@@ -504,6 +556,12 @@ app.whenReady().then(() => {
   if (process.env.HAZY_OPEN_SETTINGS) openSettings(); // for testing
 
   ensureSpicetifyLoader();
+  // If Spotify stays disconnected (e.g. a Spotify update wiped Spicetify), check the install again.
+  let downSince = Date.now();
+  setInterval(() => {
+    if (spotifyConnected) { downSince = Date.now(); return; }
+    if (Date.now() - downSince > 10 * 60000) { downSince = Date.now(); logLine("spotify bridge: not connected for 10 min - checking the extension"); ensureSpicetifyLoader(); }
+  }, 60000);
   setTimeout(checkForUpdates, process.env.HAZY_UPDATE_API ? 3000 : 15000); // shortly after start…
   setInterval(checkForUpdates, 6 * 60 * 60 * 1000);    // …and every 6 hours
 

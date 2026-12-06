@@ -13,14 +13,15 @@ windows, on whichever monitor you choose.
 ## How it works
 
 ```
-Spotify ── Spicetify loader ──(ws://127.0.0.1:8790/ws/loader)──▶ bridge code from the app
-        └─ bridge (app/bridge) ──(ws /ws/spotify)──▶ relay (app/server.js) ──(ws /ws/widget)──▶ widgets
+Spotify ── bridge extension (app/bridge) ──(ws /ws/spotify)──▶ relay (app/server.js) ──(ws /ws/widget)──▶ widgets
 ```
 
-- `app/extension/desktop-bridge.js` – tiny Spicetify loader; the app installs it into
-  Spicetify itself and runs `spicetify apply` only when it changes.
-- `app/bridge/desktop-bridge.js` – runs inside Spotify: player state, queue, Liked Songs,
-  lyrics (Spicy Lyrics cache → Spicy Lyrics API → Spotify → LRCLIB) and commands.
+- `app/bridge/desktop-bridge.js` – runs inside Spotify as a Spicetify extension: player
+  state, queue, Liked Songs, lyrics (Spicy Lyrics cache → Spicy Lyrics API → Spotify →
+  LRCLIB) and commands. The app writes it into Spicetify's Extensions folder, registers it,
+  and runs `spicetify apply` itself when it changes or when a Spotify update has removed it
+  (running `spicetify restore backup apply` if spicetify asks for it). It checks the copy
+  in Spotify's `Apps\xpui\extensions` and logs every step to `%APPDATA%\Hazy Desktop\hazy.log`.
 - `app/server.js` – local relay, LRCLIB fallback.
 - `app/main.js` / `app/boot.js` – Electron app: widget windows, tray, settings,
   Spicetify install, and self-update from this repo's releases.

@@ -3,7 +3,7 @@
 const fs = require("fs");
 const path = require("path");
 
-const appDir = process.argv[3] || path.join(__dirname, "..", "app");
+const appDir = path.resolve(process.argv[3] || path.join(__dirname, "..", "app"));
 const outDir = process.argv[2] || path.join(__dirname, "..");
 const skip = new Set(["node_modules", "package-lock.json"]);
 const version = require(path.join(appDir, "package.json")).version;

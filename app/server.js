@@ -54,8 +54,18 @@ async function lrclib(meta) {
   return { source: "LRCLIB", data: { Type: "Static", Lines: hit.plainLyrics.split(/\r?\n/).map((Text) => ({ Text })) } };
 }
 
-function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onError = () => {}, getBridge = null } = {}) {
+function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onError = () => {}, getBridge = null, onLoaderStatus = () => {} } = {}) {
   const server = http.createServer((req, res) => {
+    const path = (req.url || "").split("?")[0];
+    if (path === "/bridge.js" && getBridge) {
+      // the Spicetify loader inside Spotify loads the bridge from here
+      try {
+        const bridge = getBridge();
+        res.writeHead(200, { "content-type": "text/javascript; charset=utf-8", "cache-control": "no-store", "access-control-allow-origin": "*" });
+        res.end(bridge.code);
+      } catch (e) { res.writeHead(500); res.end(String(e)); }
+      return;
+    }
     res.writeHead(200, { "content-type": "text/plain" });
     res.end("Hazy Desktop relay is running");
   });
@@ -65,6 +75,7 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
   let spotify = null;
   let extVersion = 0;
   let lyricsInfo = null;
+  let loaderState = "not seen yet";
 
   const broadcast = (msg) => {
     const data = JSON.stringify(msg);
@@ -149,6 +160,11 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
       const bridge = getBridge && getBridge();
       if (bridge) ws.send(JSON.stringify({ type: "bridge", version: bridge.version, code: bridge.code }));
     } catch (e) {}
+    loaderState = "connected";
+    ws.on("message", (data) => {
+      try { const m = JSON.parse(data); if (m.type === "loader-status") { loaderState = m.stage + (m.detail ? ": " + m.detail : ""); onLoaderStatus(loaderState); } } catch (e) {}
+    });
+    ws.on("close", () => { loaderState = "disconnected (Spotify closed?)"; });
     ws.on("error", () => {});
   }
 
@@ -163,7 +179,7 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
 
   return {
     isSpotifyConnected: () => !!spotify,
-    getStatus: () => ({ spotify: !!spotify, extVersion, lyrics: lyricsInfo }),
+    getStatus: () => ({ spotify: !!spotify, extVersion, lyrics: lyricsInfo, loader: loaderState }),
     close: () => { for (const w of widgets) w.terminate(); if (spotify) spotify.terminate(); wss.close(); server.close(); },
   };
 }
@@ -175,7 +191,7 @@ if (require.main === module) {
   createRelay({
     onStatus: (up) => console.log("Spotify", up ? "connected" : "disconnected"),
     onError: (e) => console.error(e.message),
-    getBridge: () => ({ version: "dev", code: fs.readFileSync(path.join(__dirname, "bridge", "desktop-bridge.js"), "utf8").replace("__BRIDGE_VERSION__", "dev") }),
+    getBridge: () => ({ version: "dev", code: fs.readFileSync(path.join(__dirname, "bridge", "desktop-bridge.js"), "utf8").replace(/__BRIDGE_VERSION__/g, "dev") }),
   });
   console.log("Relay listening on ws://127.0.0.1:8790");
 }

@@ -9,8 +9,10 @@ const { spawn, execFile } = require("child_process");
 const { createRelay } = require("./server");
 
 const APP_VERSION = require("./package.json").version; // version of the code that's running (may be a downloaded update)
-const UPDATE_REPO = "YoopYorp/hazy-desktop";           // GitHub repo whose releases carry updates
-const UPDATE_ASSET = "hazy-desktop-app.json";
+const UPDATE_REPO = "YoopYorp/hazy-desktop";           // updates come straight from this repo's main branch
+const UPDATE_BRANCH = "main";
+const GH_API = process.env.HAZY_GH_API || "https://api.github.com";
+const GH_RAW = process.env.HAZY_GH_RAW || "https://raw.githubusercontent.com";
 // small log for troubleshooting: %APPDATA%\Hazy Desktop\hazy.log
 function logLine(...parts) {
   try {
@@ -23,7 +25,7 @@ logLine("start", APP_VERSION, "from", __dirname);
 let updateStatus = "Not checked yet";
 let extensionStatus = "Not checked yet";
 
-if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+if (!app.requestSingleInstanceLock()) { logLine("another copy is already running - exiting"); app.quit(); process.exit(0); }
 
 const HIDE_HOTKEY = "Control+Alt+M";
 const EDIT_HOTKEY = "Control+Alt+E";
@@ -264,7 +266,14 @@ const clean = (t) => String(t || "").replace(/\x1b\[[0-9;]*m/g, "").replace(/\r/
 const norm = (t) => String(t || "").replace(/\r\n/g, "\n").trim();
 const readText = (f) => { try { return fs.readFileSync(f, "utf8"); } catch (e) { return null; } };
 
+async function spotifyRunning() {
+  const r = await run("tasklist", ["/FI", "IMAGENAME eq Spotify.exe", "/NH"], 10000);
+  return /spotify\.exe/i.test(r.stdout);
+}
+const musicBusy = () => { const s = relay ? relay.getStatus() : {}; return !!(s.spotify && (s.playing || Date.now() - (s.lastPlayingAt || 0) < 20000)); };
+
 let installing = false;
+let pendingApply = false;
 async function ensureSpicetifyLoader(force = false) {
   if (process.platform !== "win32") { extensionStatus = "Windows only"; return; }
   if (installing) return;
@@ -310,21 +319,38 @@ async function ensureSpicetifyLoader(force = false) {
     }
     if (force) reasons.push("reinstall requested");
 
-    if (!reasons.length) { extensionStatus = inSpotify() ? "Installed" : "Installed (couldn't confirm Spotify's copy – try Reinstall)"; return; }
-    st.attempts++;
-    try { fs.writeFileSync(stateFile, JSON.stringify(st)); } catch (e) {}
+    if (!reasons.length) { pendingApply = false; extensionStatus = inSpotify() ? "Installed" : "Installed (couldn't confirm Spotify's copy – try Reinstall)"; return; }
+
+    // Never cut the music off: if Spotify is playing, wait until it's been paused for 20 s.
+    // If Spotify is closed, apply without starting it (-n); it picks the change up next launch.
+    const running = await spotifyRunning();
+    if (running && musicBusy() && !force) {
+      if (!pendingApply) logLine("extension: update ready (" + reasons.join(", ") + ") - waiting for Spotify to pause");
+      pendingApply = true;
+      extensionStatus = "Update ready – applies when Spotify is paused";
+      return;
+    }
+    pendingApply = false;
+    const pre = running ? [] : ["-n"];
+    const saveState = () => { try { fs.writeFileSync(stateFile, JSON.stringify(st)); } catch (e) {} };
+    if (!force) { st.attempts++; saveState(); }
     logLine("extension: applying because", reasons.join(", "));
     extensionStatus = "Updating Spotify (spicetify apply)…";
     sendSettingsState();
-    if (tray && tray.displayBalloon) tray.displayBalloon({ title: "Hazy Desktop", content: "Updating the Spotify extension – Spotify will restart once." });
+    if (running && tray && tray.displayBalloon) tray.displayBalloon({ title: "Hazy Desktop", content: "Updating the Spotify extension – Spotify will restart once." });
 
-    let r = await run(exe, ["apply"], 180000);
+    let r = await run(exe, [...pre, "apply"], 180000);
     let out = clean(r.stdout + r.stderr);
-    logLine("extension: spicetify apply exit", r.err ? (r.err.code ?? r.err.message) : 0, "\n" + out.slice(-3000));
+    logLine("extension: spicetify", [...pre, "apply"].join(" "), "exit", r.err ? (r.err.code ?? r.err.message) : 0, "\n" + out.slice(-3000));
+    if (pre.length && !inSpotify() && /unknown|invalid|usage/i.test(out)) {
+      r = await run(exe, ["apply"], 180000);
+      out = clean(r.stdout + r.stderr);
+      logLine("extension: spicetify apply (without -n) exit", r.err ? (r.err.code ?? r.err.message) : 0, "\n" + out.slice(-3000));
+    }
     // After a Spotify update spicetify asks for a fresh backup first; run exactly what it asks for.
     const ask = out.match(/spicetify\s+((?:restore\s+)?backup(?:\s+apply)?)/i);
     if (!inSpotify() && ask) {
-      const args = ask[1].toLowerCase().split(/\s+/);
+      const args = [...pre, ...ask[1].toLowerCase().split(/\s+/)];
       if (!args.includes("apply")) args.push("apply");
       logLine("extension: spicetify asked for", args.join(" "), "- running it");
       r = await run(exe, args, 240000);
@@ -332,7 +358,8 @@ async function ensureSpicetifyLoader(force = false) {
       logLine("extension: spicetify", args.join(" "), "exit", r.err ? (r.err.code ?? r.err.message) : 0, "\n" + out.slice(-3000));
     }
 
-    if (inSpotify()) extensionStatus = "Installed (just updated – Spotify restarted)";
+    if (inSpotify()) { st.attempts = 0; saveState(); }
+    if (inSpotify()) extensionStatus = running ? "Installed (just updated – Spotify restarted)" : "Installed (just updated – active next time Spotify opens)";
     else if (!fs.existsSync(xpuiDir) && !r.err) extensionStatus = "Installed (couldn't confirm Spotify's copy)";
     else {
       const last = out.split("\n").filter((l) => /error|fail|warn/i.test(l)).pop() || out.split("\n").filter(Boolean).pop() || (r.err && r.err.message) || "unknown";
@@ -352,44 +379,56 @@ const vparts = (v) => String(v || "0").replace(/^v/, "").split(".").map((n) => p
 const isNewer = (a, b) => { const x = vparts(a), y = vparts(b); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 let updating = false;
 
+// Updates come straight from the repo: the newest commit on main is checked every hour and,
+// if its app/package.json has a higher version, that commit's app/ files are downloaded into
+// %APPDATA%\Hazy Desktop\app-update\<version> and the app restarts into them (see boot.js).
 async function checkForUpdates() {
   if (updating) return;
   updating = true;
   try {
     updateStatus = "Checking…";
     sendSettingsState();
-    const headers = { "User-Agent": "Hazy-Desktop", Accept: "application/vnd.github+json" };
-    const api = process.env.HAZY_UPDATE_API || `https://api.github.com/repos/${UPDATE_REPO}/releases/latest`;
-    const res = await fetch(api, { headers });
-    if (res.status === 404) { updateStatus = "Up to date (no releases published)"; return; }
-    if (!res.ok) throw new Error("GitHub answered " + res.status);
-    const rel = await res.json();
-    const latest = String(rel.tag_name || "").replace(/^v/, "");
+    const get = async (url, accept) => {
+      const r = await fetch(url, { headers: { "User-Agent": "Hazy-Desktop", ...(accept ? { Accept: accept } : {}) } });
+      if (!r.ok) throw new Error(`${new URL(url).host} answered ${r.status}`);
+      return r;
+    };
+    const sha = (await (await get(`${GH_API}/repos/${UPDATE_REPO}/commits/${UPDATE_BRANCH}`, "application/vnd.github.sha")).text()).trim();
+    if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("unexpected answer from GitHub");
+    const raw = (p) => `${GH_RAW}/${UPDATE_REPO}/${sha}/${p.split("/").map(encodeURIComponent).join("/")}`;
+    const pkg = await (await get(raw("app/package.json"))).json();
+    const latest = String(pkg.version || "");
     if (!isNewer(latest, APP_VERSION)) { updateStatus = "Up to date"; return; }
-    const asset = (rel.assets || []).find((a) => a.name === UPDATE_ASSET);
-    if (!asset) throw new Error(`release ${latest} has no ${UPDATE_ASSET}`);
+    // downloaded updates reuse the installed node_modules, so a new dependency needs a full reinstall
+    const missing = Object.keys(pkg.dependencies || {}).filter((d) => { try { require.resolve(d); return false; } catch (e) { return true; } });
+    if (missing.length) { updateStatus = `${latest} is out but needs a full reinstall (new: ${missing.join(", ")})`; return; }
+
+    const tree = await (await get(`${GH_API}/repos/${UPDATE_REPO}/git/trees/${sha}?recursive=1`, "application/vnd.github+json")).json();
+    const files = (tree.tree || []).filter((t) => t.type === "blob" && t.path.startsWith("app/"))
+      .map((t) => t.path.slice(4)).filter((p) => !/^node_modules\/|^package-lock\.json$/.test(p));
+    if (tree.truncated || !files.includes("main.js") || !files.includes("package.json")) throw new Error("couldn't list the update's files");
 
     updateStatus = `Downloading ${latest}…`;
     sendSettingsState();
-    const bundle = await (await fetch(asset.browser_download_url, { headers: { "User-Agent": "Hazy-Desktop" } })).json();
-    if (bundle.version !== latest || !bundle.files || !bundle.files["main.js"]) throw new Error("update file is incomplete");
-
     const base = path.join(app.getPath("userData"), "app-update");
     const dir = path.join(base, latest);
-    fs.rmSync(dir, { recursive: true, force: true });
-    for (const [rel, b64] of Object.entries(bundle.files)) {
-      const out = path.resolve(dir, rel);
-      if (!out.startsWith(path.resolve(dir) + path.sep)) throw new Error("bad path in update: " + rel);
+    const tmp = dir + ".partial";
+    fs.rmSync(tmp, { recursive: true, force: true });
+    for (const rel of files) {
+      const out = path.resolve(tmp, rel);
+      if (!out.startsWith(path.resolve(tmp) + path.sep)) throw new Error("bad path in update: " + rel);
+      const buf = Buffer.from(await (await get(raw("app/" + rel))).arrayBuffer());
       fs.mkdirSync(path.dirname(out), { recursive: true });
-      fs.writeFileSync(out, Buffer.from(b64, "base64"));
+      fs.writeFileSync(out, buf);
     }
-    fs.writeFileSync(path.join(base, "current.json"), JSON.stringify({ version: latest }));
-    // tidy up older downloads
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.renameSync(tmp, dir);
+    fs.writeFileSync(path.join(base, "current.json"), JSON.stringify({ version: latest, commit: sha }));
     for (const d of fs.readdirSync(base)) if (d !== latest && d !== "current.json") fs.rmSync(path.join(base, d), { recursive: true, force: true });
 
     updateStatus = `Updated to ${latest} – restarting`;
     sendSettingsState();
-    if (tray && tray.displayBalloon) tray.displayBalloon({ title: "Hazy Desktop", content: `Updated to ${latest}` });
+    logLine("update: installed", latest, "from", sha.slice(0, 7));
     setTimeout(() => { app.relaunch(); app.exit(0); }, 1500);
   } catch (e) {
     updateStatus = "Update check failed: " + e.message;
@@ -537,6 +576,7 @@ app.whenReady().then(() => {
     },
     onLoaderStatus: (state) => { logLine("spotify loader:", state); sendSettingsState(); },
     onError: (e) => {
+      logLine("relay error:", e.code || "", e.message);
       dialog.showErrorBox("Hazy Desktop", e.code === "EADDRINUSE"
         ? "Port 8790 is already in use. Close the old relay (relay.py / start-relay.bat) and start Hazy Desktop again."
         : "Relay error: " + e.message);
@@ -555,15 +595,18 @@ app.whenReady().then(() => {
 
   if (process.env.HAZY_OPEN_SETTINGS) openSettings(); // for testing
 
-  ensureSpicetifyLoader();
-  // If Spotify stays disconnected (e.g. a Spotify update wiped Spicetify), check the install again.
+  // Give a bridge that's already running in Spotify time to reconnect after a restart,
+  // so an update doesn't look like "Spotify not connected" and restart Spotify for nothing.
+  setTimeout(() => ensureSpicetifyLoader(), process.env.HAZY_GH_API ? 3000 : 25000);
   let downSince = Date.now();
   setInterval(() => {
+    if (pendingApply && !musicBusy()) { ensureSpicetifyLoader(); return; }
     if (spotifyConnected) { downSince = Date.now(); return; }
+    // still disconnected after 10 min (e.g. a Spotify update wiped Spicetify): check the install again
     if (Date.now() - downSince > 10 * 60000) { downSince = Date.now(); logLine("spotify bridge: not connected for 10 min - checking the extension"); ensureSpicetifyLoader(); }
   }, 60000);
-  setTimeout(checkForUpdates, process.env.HAZY_UPDATE_API ? 3000 : 15000); // shortly after start…
-  setInterval(checkForUpdates, 6 * 60 * 60 * 1000);    // …and every 6 hours
+  setTimeout(checkForUpdates, process.env.HAZY_GH_API ? 3000 : 15000); // shortly after start…
+  setInterval(checkForUpdates, 60 * 60 * 1000);                       // …and every hour
 
   screen.on("display-removed", () => { ensureLayout(false); each((win, key) => win.setBounds(config.widgets[key])); buildMenu(); });
   screen.on("display-added", buildMenu);

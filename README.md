@@ -29,14 +29,17 @@ Spotify ── bridge extension (app/bridge) ──(ws /ws/spotify)──▶ rel
 
 ## Updates
 
-The app checks this repo's latest release every 6 hours. A release needs an asset named
-`hazy-desktop-app.json`, built with:
+The app updates itself straight from this repo — no releases or build step. Every hour it
+reads `app/package.json` on the newest commit of `main`; if the version is higher than its
+own, it downloads that commit's `app/` files into `%APPDATA%\Hazy Desktop\app-update\<version>`
+and restarts into them (`app/boot.js`, which falls back to the installed copy if an update
+fails to start). So shipping an update is: change the code, bump `version` in
+`app/package.json`, push to `main`.
 
-```
-node tools/build-update.js
-```
-
-(after bumping `version` in `app/package.json`), and a tag `v<version>`.
+Updates reuse the installed `node_modules`, so a version that adds a dependency needs a full
+reinstall (the app says so in Settings instead of updating). If an update changes the bridge,
+the Spotify extension is re-applied once Spotify has been paused for 20 seconds (or right away,
+without starting Spotify, if it's closed), so music is never cut off.
 
 ## Licence
 

@@ -76,6 +76,7 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
   let extVersion = 0;
   let lyricsInfo = null;
   let loaderState = "not seen yet";
+  let lastPlayingAt = 0;
 
   const broadcast = (msg) => {
     const data = JSON.stringify(msg);
@@ -128,6 +129,7 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
       try { msg = JSON.parse(data); } catch (e) { return; }
       if (msg.type === "state" || msg.type === "queue") {
         last[msg.type] = msg;
+        if (msg.type === "state" && msg.isPlaying) lastPlayingAt = Date.now();
         broadcast(msg);
         if (msg.type === "state" && (msg.extVersion || 1) !== extVersion) { extVersion = msg.extVersion || 1; onStatus(true, extVersion); }
       }
@@ -174,12 +176,18 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
     if (!handlers[path]) { socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, (ws) => handlers[path](ws));
   });
-  server.on("error", onError);
+  // Right after an update restart the old process can still hold the port for a moment.
+  let listenTries = 0;
+  server.on("error", (e) => {
+    if (e.code === "EADDRINUSE" && ++listenTries <= 20) { setTimeout(() => server.listen(port, host), 500); return; }
+    onError(e);
+  });
   server.listen(port, host);
 
   return {
     isSpotifyConnected: () => !!spotify,
-    getStatus: () => ({ spotify: !!spotify, extVersion, lyrics: lyricsInfo, loader: loaderState }),
+    getStatus: () => ({ spotify: !!spotify, extVersion, lyrics: lyricsInfo, loader: loaderState,
+      playing: !!(spotify && last.state && last.state.isPlaying), lastPlayingAt }),
     close: () => { for (const w of widgets) w.terminate(); if (spotify) spotify.terminate(); wss.close(); server.close(); },
   };
 }

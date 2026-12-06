@@ -66,7 +66,7 @@
 
   Hazy.on("state", (s) => {
     const t = s.track;
-    if (!t) { currentUri = null; showTrack(null); return; }
+    if (!t) { currentUri = null; showTrack(null); lyrics.showNotice(Hazy.store.spotify ? "Nothing playing in Spotify" : "Spotify not connected"); return; }
     if (t.uri !== currentUri) {
       currentUri = t.uri;
       showTrack(t);
@@ -86,7 +86,8 @@
   });
 
   Hazy.on("status", (_v, store) => {
-    if (!store.spotify && !store.state) lyrics.showNotice("Spotify not connected");
+    if (!store.spotify) { if (!store.state || !store.state.track) lyrics.showNotice("Spotify not connected"); }
+    else if (!store.state || !store.state.track) lyrics.showNotice("Nothing playing in Spotify");
   });
 
   Hazy.bindHeart($("heart"), 22);

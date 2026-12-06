@@ -41,7 +41,33 @@
     return toHttps((want || imgs[0]).url);
   };
 
-  const currentItem = () => { const d = P.data; return (d && (d.item || d.track)) || null; };
+  // Spicetify copies the player state into Player.data; read the source directly too, in case
+  // Player.data hasn't been filled (it only updates on player events).
+  const currentItem = () => {
+    const d = Spicetify.Player.data;
+    const st = safe(() => Spicetify.Player.origin._state, null);
+    const api = safe(() => Spicetify.Platform.PlayerAPI._state, null);
+    return (d && (d.item || d.track)) || (st && st.item) || (api && api.item) || null;
+  };
+
+  // When there's no song to read, tell the app what Spotify does report (goes to hazy.log).
+  let lastDiag = 0;
+  function diag() {
+    if (Date.now() - lastDiag < 30000) return;
+    lastDiag = Date.now();
+    const st = safe(() => Spicetify.Player.origin._state, null);
+    const api = safe(() => Spicetify.Platform.PlayerAPI._state, null);
+    send({ type: "diag", info: {
+      samePlayer: P === Spicetify.Player,
+      dataKeys: Object.keys(Spicetify.Player.data || {}).slice(0, 25),
+      hasOrigin: !!safe(() => Spicetify.Player.origin, null),
+      stateKeys: Object.keys(st || {}).slice(0, 25),
+      stateItem: safe(() => st.item && st.item.uri, null),
+      isPaused: safe(() => st.isPaused, null),
+      apiItem: safe(() => api && api.item && api.item.uri, null),
+      spicetifyVersion: safe(() => Spicetify.Config && Spicetify.Config.version, null),
+    } });
+  }
 
   function trackInfo(item) {
     if (!item) return null;
@@ -68,9 +94,11 @@
   }
 
   function sendState() {
+    const item = currentItem();
+    if (!item) diag();
     send({
       type: "state",
-      track: trackInfo(currentItem()),
+      track: trackInfo(item),
       isPlaying: safe(() => P.isPlaying(), false),
       positionMs: safe(() => P.getProgress(), 0),
       shuffle: safe(() => P.getShuffle(), false),

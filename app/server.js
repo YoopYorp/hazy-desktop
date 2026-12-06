@@ -54,7 +54,7 @@ async function lrclib(meta) {
   return { source: "LRCLIB", data: { Type: "Static", Lines: hit.plainLyrics.split(/\r?\n/).map((Text) => ({ Text })) } };
 }
 
-function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onError = () => {}, getBridge = null, onLoaderStatus = () => {} } = {}) {
+function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onError = () => {}, getBridge = null, onLoaderStatus = () => {}, onLog = () => {} } = {}) {
   const server = http.createServer((req, res) => {
     const path = (req.url || "").split("?")[0];
     if (path === "/bridge.js" && getBridge) {
@@ -77,6 +77,7 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
   let lyricsInfo = null;
   let loaderState = "not seen yet";
   let lastPlayingAt = 0;
+  let loggedTrack;
 
   const broadcast = (msg) => {
     const data = JSON.stringify(msg);
@@ -130,10 +131,15 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
       if (msg.type === "state" || msg.type === "queue") {
         last[msg.type] = msg;
         if (msg.type === "state" && msg.isPlaying) lastPlayingAt = Date.now();
+        if (msg.type === "state") {
+          const t = msg.track ? `${msg.track.name} – ${(msg.track.artists || []).join(", ")}` : "none";
+          if (t !== loggedTrack) { loggedTrack = t; onLog("spotify track:", t, msg.isPlaying ? "(playing)" : "(paused)"); }
+        }
         broadcast(msg);
         if (msg.type === "state" && (msg.extVersion || 1) !== extVersion) { extVersion = msg.extVersion || 1; onStatus(true, extVersion); }
       }
       else if (msg.type === "lyrics") resolveLyrics(msg);
+      else if (msg.type === "diag") onLog("spotify diag:", JSON.stringify(msg.info));
     });
     ws.on("close", () => {
       if (spotify !== ws) return;
@@ -199,6 +205,7 @@ if (require.main === module) {
   createRelay({
     onStatus: (up) => console.log("Spotify", up ? "connected" : "disconnected"),
     onError: (e) => console.error(e.message),
+    onLog: (...a) => console.log(...a),
     getBridge: () => ({ version: "dev", code: fs.readFileSync(path.join(__dirname, "bridge", "desktop-bridge.js"), "utf8").replace(/__BRIDGE_VERSION__/g, "dev") }),
   });
   console.log("Relay listening on ws://127.0.0.1:8790");

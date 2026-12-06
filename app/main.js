@@ -575,6 +575,7 @@ app.whenReady().then(() => {
       spotifyConnected = up; if (version !== undefined) extVersion = version; buildMenu(); sendSettingsState();
     },
     onLoaderStatus: (state) => { logLine("spotify loader:", state); sendSettingsState(); },
+    onLog: (...a) => logLine(...a),
     onError: (e) => {
       logLine("relay error:", e.code || "", e.message);
       dialog.showErrorBox("Hazy Desktop", e.code === "EADDRINUSE"

@@ -1,0 +1,19 @@
+{
+  "name": "hazy-desktop",
+  "productName": "Hazy Desktop",
+  "version": "1.2.0",
+  "description": "Spotify widgets for the desktop: Hazy look, Spicy Lyrics rendering",
+  "main": "boot.js",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "start": "electron .",
+    "relay": "node server.js"
+  },
+  "dependencies": {
+    "koffi": "^2.9.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "electron": "33.4.11"
+  }
+}

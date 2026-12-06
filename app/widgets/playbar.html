@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hazy – Play bar</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  .bar { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(180px, 30%) minmax(320px, 1fr) minmax(150px, 30%); align-items: center; padding: 0 22px; gap: 16px; }
+  .track { display: flex; align-items: center; gap: 14px; min-width: 0; }
+  .track img { width: 60px; height: 60px; border-radius: 6px; object-fit: cover; background: rgba(255, 255, 255, .08); flex: none; cursor: pointer; }
+  .meta { min-width: 0; }
+  .name { font-size: 15px; font-weight: 600; }
+  .artist { font-size: 13px; color: var(--dim); margin-top: 2px; }
+  .center { display: flex; flex-direction: column; align-items: center; gap: 8px; min-width: 0; }
+  .controls { display: flex; align-items: center; gap: 22px; }
+  .play { width: 40px; height: 40px; border-radius: 50%; background: #fff; color: #111; opacity: 1; }
+  .progress { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 640px; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .slider { position: relative; flex: 1; height: 14px; display: flex; align-items: center; cursor: pointer; }
+  .track-line { position: relative; width: 100%; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, .25); }
+  .fill { position: absolute; inset: 0 auto 0 0; width: 0; border-radius: 2px; background: #fff; }
+  .slider:hover .fill { background: var(--accent); }
+  .knob { position: absolute; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: #fff; opacity: 0; transition: opacity .15s; }
+  .slider:hover .knob { opacity: 1; }
+  .right { display: flex; justify-content: flex-end; align-items: center; gap: 10px; }
+  .vol { width: 110px; flex: none; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="bar shadowed">
+    <div class="track">
+      <img id="art" alt="" title="Open Spotify">
+      <div class="meta">
+        <div class="name ellipsis" id="name">Waiting for Spotify…</div>
+        <div class="artist ellipsis" id="artist">&nbsp;</div>
+      </div>
+      <button id="heart"></button>
+    </div>
+    <div class="center">
+      <div class="controls">
+        <button class="icon-btn" id="shuffle" title="Shuffle"></button>
+        <button class="icon-btn" id="prev" title="Previous"></button>
+        <button class="icon-btn play" id="toggle" title="Play / pause"></button>
+        <button class="icon-btn" id="next" title="Next"></button>
+        <button class="icon-btn" id="repeat" title="Repeat"></button>
+      </div>
+      <div class="progress">
+        <span id="pos">0:00</span>
+        <div class="slider" id="seek"><div class="track-line"><div class="fill" id="fill"></div></div><div class="knob" id="knob"></div></div>
+        <span id="dur">0:00</span>
+      </div>
+    </div>
+    <div class="right">
+      <button class="icon-btn" id="mute" title="Mute"></button>
+      <div class="slider vol" id="vol"><div class="track-line"><div class="fill" id="volFill"></div></div><div class="knob" id="volKnob"></div></div>
+    </div>
+  </div>
+</div>
+
+<script src="common.js"></script>
+<script>
+  Hazy.setupHost("Play bar");
+  const $ = (id) => document.getElementById(id);
+  $("shuffle").innerHTML = Hazy.icon("shuffle", 20);
+  $("prev").innerHTML = Hazy.icon("prev", 22);
+  $("next").innerHTML = Hazy.icon("next", 22);
+
+  let lastVolume = 1;
+
+  function render() {
+    const s = Hazy.store.state;
+    const t = s && s.track;
+    $("toggle").innerHTML = Hazy.icon(s && s.isPlaying ? "pause" : "play", 22);
+    if (!t) { $("name").textContent = Hazy.store.spotify ? "Nothing playing" : "Waiting for Spotify…"; $("artist").innerHTML = "&nbsp;"; return; }
+    $("name").textContent = t.name;
+    $("artist").textContent = t.artists.join(", ");
+    if (t.image && $("art").dataset.src !== t.image) { $("art").src = t.image; $("art").dataset.src = t.image; }
+    $("dur").textContent = Hazy.fmt(t.durationMs);
+    $("shuffle").classList.toggle("on", !!s.shuffle);
+    $("repeat").classList.toggle("on", s.repeat > 0);
+    $("repeat").innerHTML = Hazy.icon(s.repeat === 2 ? "repeatOne" : "repeat", 20);
+    const v = typeof s.volume === "number" ? s.volume : 1;
+    if (v > 0) lastVolume = v;
+    $("mute").innerHTML = Hazy.icon(v === 0 ? "volumeOff" : "volume", 20);
+    if (!volDragging) setVol(v);
+  }
+
+  const setVol = (v) => { $("volFill").style.width = v * 100 + "%"; $("volKnob").style.left = v * 100 + "%"; };
+
+  Hazy.on("state", render);
+  Hazy.on("status", render);
+
+  $("toggle").onclick = () => { if (Hazy.store.state) Hazy.patchState({ isPlaying: !Hazy.store.state.isPlaying }); Hazy.command("toggle"); };
+  $("next").onclick = () => Hazy.command("next");
+  $("prev").onclick = () => Hazy.command("prev");
+  $("shuffle").onclick = () => { Hazy.patchState({ shuffle: !(Hazy.store.state || {}).shuffle }); Hazy.command("shuffle"); };
+  $("repeat").onclick = () => { const r = ((Hazy.store.state || {}).repeat || 0); Hazy.patchState({ repeat: (r + 1) % 3 }); Hazy.command("repeat"); };
+  Hazy.bindHeart($("heart"), 18);
+  $("mute").onclick = () => { const v = (Hazy.store.state || {}).volume; const next = v > 0 ? 0 : lastVolume || 0.5; Hazy.patchState({ volume: next }); Hazy.command("volume", { value: next }); };
+  $("art").ondblclick = () => window.hazyHost && hazyHost.openSpotify();
+
+  // drag helpers for the seek and volume sliders
+  function dragSlider(el, onMove, onEnd) {
+    el.addEventListener("pointerdown", (e) => {
+      el.setPointerCapture(e.pointerId);
+      const frac = (ev) => { const r = el.getBoundingClientRect(); return Math.min(1, Math.max(0, (ev.clientX - r.left) / r.width)); };
+      onMove(frac(e));
+      const move = (ev) => onMove(frac(ev));
+      const up = (ev) => { el.removeEventListener("pointermove", move); el.removeEventListener("pointerup", up); onEnd(frac(ev)); };
+      el.addEventListener("pointermove", move);
+      el.addEventListener("pointerup", up);
+    });
+  }
+
+  let seekPreview = null;
+  dragSlider($("seek"), (f) => { seekPreview = f; }, (f) => {
+    seekPreview = null;
+    const t = Hazy.store.state && Hazy.store.state.track;
+    if (!t) return;
+    const ms = f * t.durationMs;
+    Hazy.patchState({ positionMs: ms });
+    Hazy.command("seek", { positionMs: ms });
+  });
+
+  let volDragging = false, volTimer = 0;
+  dragSlider($("vol"), (f) => {
+    volDragging = true; setVol(f);
+    clearTimeout(volTimer);
+    volTimer = setTimeout(() => Hazy.command("volume", { value: f }), 40);
+  }, (f) => { volDragging = false; Hazy.patchState({ volume: f }); Hazy.command("volume", { value: f }); });
+
+  (function frame() {
+    const s = Hazy.store.state;
+    if (s && s.track) {
+      const d = s.track.durationMs || 1;
+      const p = seekPreview !== null ? seekPreview * d : Hazy.position();
+      $("fill").style.width = (p / d) * 100 + "%";
+      $("knob").style.left = (p / d) * 100 + "%";
+      $("pos").textContent = Hazy.fmt(p);
+    }
+    requestAnimationFrame(frame);
+  })();
+
+  render();
+</script>
+</body>
+</html>

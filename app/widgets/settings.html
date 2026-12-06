@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hazy Desktop – Settings</title>
+<style>
+  :root { --accent: #4ea8ff; --bg: #15121f; --card: rgba(255, 255, 255, .05); --line: rgba(255, 255, 255, .08); --dim: rgba(255, 255, 255, .62); }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { background: var(--bg); color: #fff; font: 14px "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+  body { padding: 22px 22px 28px; }
+  h1 { font-size: 22px; font-weight: 700; margin-bottom: 4px; }
+  .sub { color: var(--dim); margin-bottom: 18px; }
+  h2 { font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); margin: 22px 4px 8px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 16px; min-height: 52px; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row .label { display: flex; flex-direction: column; gap: 2px; }
+  .row .label small { color: var(--dim); font-size: 12px; }
+  .seg { display: flex; background: rgba(255, 255, 255, .06); border-radius: 8px; padding: 3px; gap: 2px; }
+  .seg button { border: 0; background: none; color: var(--dim); font: inherit; font-size: 13px; padding: 5px 11px; border-radius: 6px; cursor: pointer; }
+  .seg button.on { background: var(--accent); color: #0d0b16; font-weight: 600; }
+  .switch { position: relative; width: 42px; height: 24px; flex: none; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .switch span { position: absolute; inset: 0; border-radius: 99px; background: rgba(255, 255, 255, .18); transition: background .15s; cursor: pointer; }
+  .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .15s; }
+  .switch input:checked + span { background: var(--accent); }
+  .switch input:checked + span::after { transform: translateX(18px); }
+  input[type=range] { width: 180px; accent-color: var(--accent); }
+  select { background: #221e30; color: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; font: inherit; }
+  .btn { border: 1px solid var(--line); background: rgba(255, 255, 255, .07); color: #fff; font: inherit; padding: 7px 14px; border-radius: 8px; cursor: pointer; }
+  .btn:hover { background: rgba(255, 255, 255, .12); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #0d0b16; font-weight: 600; }
+  .btn.danger:hover { background: #c0394b; border-color: #c0394b; }
+  .btns { display: flex; gap: 8px; flex-wrap: wrap; }
+  .row .btns { flex-wrap: nowrap; }
+  .status { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; padding: 14px 16px; font-size: 13px; }
+  .status div:nth-child(odd) { color: var(--dim); }
+  .ok { color: #5ee08a; } .warn { color: #ffb347; } .bad { color: #ff6b7d; }
+  kbd { background: rgba(255, 255, 255, .1); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 1px 6px; font: 12px Consolas, monospace; }
+  .value { color: var(--dim); font-variant-numeric: tabular-nums; width: 42px; text-align: right; }
+</style>
+</head>
+<body>
+  <h1>Hazy Desktop</h1>
+  <div class="sub" id="sub">Settings</div>
+
+  <h2>Appearance</h2>
+  <div class="card">
+    <div class="row"><div class="label">Background tint<small>How much the widgets darken your wallpaper</small></div><div class="seg" id="tint"></div></div>
+    <div class="row"><div class="label">Lyrics size</div><div style="display:flex;align-items:center;gap:10px"><input type="range" id="scale" min="0.6" max="1.8" step="0.05"><span class="value" id="scaleVal"></span></div></div>
+  </div>
+
+  <h2>Widgets</h2>
+  <div class="card" id="widgets"></div>
+
+  <h2>Behaviour</h2>
+  <div class="card">
+    <div class="row"><div class="label">Hide all widgets<small id="hideKey"></small></div><label class="switch"><input type="checkbox" id="hidden"><span></span></label></div>
+    <div class="row"><div class="label">Click-through<small>Widgets ignore the mouse</small></div><label class="switch"><input type="checkbox" id="locked"><span></span></label></div>
+    <div class="row"><div class="label">Stay on desktop<small>Behind your windows, still there after Win+D</small></div><label class="switch"><input type="checkbox" id="desktopLevel"><span></span></label></div>
+    <div class="row"><div class="label">Start with Windows</div><label class="switch"><input type="checkbox" id="openAtLogin"><span></span></label></div>
+  </div>
+
+  <h2>Position</h2>
+  <div class="card">
+    <div class="row"><div class="label">Monitor</div><select id="display"></select></div>
+    <div class="row"><div class="label">Layout<small id="editKey"></small></div>
+      <div class="btns"><button class="btn" id="edit">Edit layout</button><button class="btn" id="reset">Reset</button></div></div>
+  </div>
+
+  <h2>Spotify &amp; lyrics</h2>
+  <div class="card">
+    <div class="status" id="status"></div>
+    <div class="row"><div class="label">Spotify</div><button class="btn" id="spotify">Open Spotify</button></div>
+  </div>
+
+  <h2>Updates</h2>
+  <div class="card">
+    <div class="row"><div class="label">Hazy Desktop <span id="ver"></span><small id="upd"></small></div><button class="btn" id="checkUpd">Check now</button></div>
+    <div class="row"><div class="label">Spotify extension<small id="extStatus"></small></div><button class="btn" id="reinstall">Reinstall</button></div>
+  </div>
+
+  <h2>&nbsp;</h2>
+  <div class="btns"><button class="btn danger" id="quit">Quit Hazy Desktop</button></div>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const H = window.hazyHost;
+  let S = null;
+
+  const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+  function render(state) {
+    S = state;
+    $("sub").textContent = "Settings · v" + state.version;
+    // tint
+    $("tint").innerHTML = Object.entries(state.tints).map(([name, v]) =>
+      `<button data-v="${v}" class="${Math.abs(state.tint - v) < 0.001 ? "on" : ""}">${name}</button>`).join("");
+    // lyrics size
+    if (document.activeElement !== $("scale")) $("scale").value = state.lyricsScale;
+    $("scaleVal").textContent = Math.round(state.lyricsScale * 100) + "%";
+    // widgets
+    $("widgets").innerHTML = Object.entries(state.widgets).map(([k, w]) => `
+      <div class="row"><div class="label">${esc(w.title)}</div>
+      <label class="switch"><input type="checkbox" data-widget="${k}" ${w.visible ? "checked" : ""}><span></span></label></div>`).join("");
+    // toggles
+    for (const k of ["hidden", "locked", "desktopLevel", "openAtLogin"]) $(k).checked = !!state[k];
+    $("hideKey").innerHTML = "Shortcut <kbd>" + state.hotkeys.hide.replace(/\+/g, "</kbd> + <kbd>") + "</kbd>";
+    $("editKey").innerHTML = "Drag widgets to move, corner to resize · <kbd>" + state.hotkeys.edit.replace(/\+/g, "</kbd> + <kbd>") + "</kbd>";
+    $("edit").textContent = state.editMode ? "Done editing" : "Edit layout";
+    $("edit").classList.toggle("primary", state.editMode);
+    // displays
+    $("display").innerHTML = state.displays.map((d) => `<option value="${d.id}" ${d.id === state.displayId ? "selected" : ""}>${esc(d.label)}</option>`).join("");
+    renderStatus(state.status);
+    renderUpdates(state);
+  }
+
+  function renderUpdates(st) {
+    $("ver").textContent = "v" + st.version;
+    $("upd").textContent = "Updates install automatically · " + (st.updateStatus || "");
+    $("extStatus").textContent = st.extensionStatus || "";
+  }
+
+  function renderStatus(st) {
+    const l = st.lyrics;
+    const spotify = !st.spotify ? '<span class="bad">Not connected</span>'
+      : st.extVersion < 3 ? '<span class="warn">Connected – old extension (being replaced)</span>'
+      : '<span class="ok">Connected</span>';
+    const kind = { Syllable: "word-by-word", Line: "line-by-line", Static: "unsynced" };
+    const lyr = !l ? "—"
+      : l.source === "none" ? '<span class="bad">None found</span>'
+      : `<span class="${l.source === "Spicy Lyrics" && l.type === "Syllable" ? "ok" : "warn"}">${esc(l.source)} · ${esc(kind[l.type] || l.type)}</span>`;
+    $("status").innerHTML = `
+      <div>Spotify</div><div>${spotify}</div>
+      <div>Track</div><div>${esc(l && l.track) || "—"}</div>
+      <div>Lyrics</div><div>${lyr}</div>
+      <div>Spicy Lyrics</div><div>${esc(l ? l.spicy : "—")}</div>`;
+  }
+
+  // events
+  $("tint").addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) H.setSetting("tint", Number(b.dataset.v)); });
+  $("scale").addEventListener("input", (e) => { $("scaleVal").textContent = Math.round(e.target.value * 100) + "%"; H.setSetting("lyricsScale", Number(e.target.value)); });
+  $("widgets").addEventListener("change", (e) => { const k = e.target.dataset.widget; if (k) H.setSetting("widget", { key: k, visible: e.target.checked }); });
+  for (const k of ["hidden", "locked", "desktopLevel", "openAtLogin"]) $(k).addEventListener("change", (e) => H.setSetting(k, e.target.checked));
+  $("display").addEventListener("change", (e) => H.setSetting("display", Number(e.target.value)));
+  $("edit").addEventListener("click", () => H.setSetting("edit", !(S && S.editMode)));
+  $("reset").addEventListener("click", () => H.action("reset"));
+  $("spotify").addEventListener("click", () => H.action("open-spotify"));
+  $("quit").addEventListener("click", () => H.action("quit"));
+  $("checkUpd").addEventListener("click", () => H.action("check-updates"));
+  $("reinstall").addEventListener("click", () => H.action("reinstall-extension"));
+
+  H.onSettings(render);
+  H.getSettings().then(render);
+  setInterval(() => H.getSettings().then((st) => { if (S) { renderStatus(st.status); renderUpdates(st); } }), 2000);
+</script>
+</body>
+</html>

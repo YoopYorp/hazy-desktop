@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hazy – Queue</title>
+<link rel="stylesheet" href="common.css">
+<style>
+  .wrap { position: absolute; inset: 0; display: flex; flex-direction: column; padding: 18px 10px 10px 16px; }
+  .tabs { display: flex; gap: 18px; padding: 0 6px 14px; font-weight: 700; font-size: 14px; }
+  .tab { padding-bottom: 6px; color: var(--dim); }
+  .tab.on { color: var(--accent); box-shadow: inset 0 -2px 0 var(--accent); }
+  .list { flex: 1; overflow-y: auto; overflow-x: hidden; padding-right: 6px; scrollbar-width: none;
+          -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 40px), transparent); }
+  .list::-webkit-scrollbar { display: none; }
+  h3 { font-size: 15px; font-weight: 700; margin: 10px 6px 8px; }
+  .row { display: grid; grid-template-columns: 44px 1fr; gap: 12px; align-items: center; padding: 6px; border-radius: 8px; cursor: pointer; }
+  .row:hover { background: rgba(255, 255, 255, .08); }
+  .row img { width: 44px; height: 44px; border-radius: 4px; object-fit: cover; background: rgba(255, 255, 255, .08); display: block; }
+  .name { font-size: 14.5px; font-weight: 500; }
+  .row.current .name { color: var(--accent); }
+  .sub { font-size: 13px; color: var(--dim); display: flex; align-items: center; gap: 5px; min-width: 0; }
+  .sub span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .e { flex: none; font-size: 9px; font-weight: 700; line-height: 1; padding: 2px 4px; border-radius: 2px; background: rgba(255, 255, 255, .6); color: #111; }
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="wrap shadowed">
+    <div class="tabs"><span class="tab on">Queue</span></div>
+    <div class="list" id="list"><div class="empty-msg">Waiting for Spotify…</div></div>
+  </div>
+</div>
+
+<script src="common.js"></script>
+<script>
+  Hazy.setupHost("Queue");
+  const list = document.getElementById("list");
+
+  const row = (t, cls = "") => `
+    <div class="row ${cls}" data-uri="${Hazy.esc(t.uri)}" data-uid="${Hazy.esc(t.uid || "")}">
+      <img src="${Hazy.esc(t.image)}" alt="" loading="lazy">
+      <div style="min-width:0">
+        <div class="name ellipsis">${Hazy.esc(t.name)}</div>
+        <div class="sub">${t.explicit ? '<i class="e">E</i>' : ""}<span>${Hazy.esc((t.artists || []).join(", "))}</span></div>
+      </div>
+    </div>`;
+
+  function render() {
+    const s = Hazy.store.state, q = Hazy.store.queue;
+    const t = s && s.track;
+    if (!t) { list.innerHTML = '<div class="empty-msg">' + (Hazy.store.spotify ? "Nothing playing" : "Waiting for Spotify…") + "</div>"; return; }
+    const items = (q && q.items) || [];
+    const queued = items.filter((i) => i.queued), upNext = items.filter((i) => !i.queued);
+    const context = (q && q.contextName) || (s && s.contextName) || "";
+    let html = "<h3>Now playing</h3>" + row({ ...t, image: t.image }, "current");
+    if (queued.length) html += "<h3>Next in queue</h3>" + queued.map((i) => row(i)).join("");
+    if (upNext.length) html += `<h3>${context ? "Next from: " + Hazy.esc(context) : "Next up"}</h3>` + upNext.map((i) => row(i)).join("");
+    const scroll = list.scrollTop;
+    list.innerHTML = html;
+    list.scrollTop = scroll;
+  }
+
+  let lastKey = "";
+  Hazy.on("state", (s) => {
+    const key = (s.track && s.track.uri) + "|" + (s.contextName || "");
+    if (key !== lastKey) { lastKey = key; render(); }
+  });
+  Hazy.on("queue", render);
+  Hazy.on("status", render);
+
+  list.addEventListener("click", (e) => {
+    const r = e.target.closest(".row");
+    if (!r || r.classList.contains("current")) return;
+    Hazy.command("playItem", { uri: r.dataset.uri, uid: r.dataset.uid });
+  });
+</script>
+</body>
+</html>

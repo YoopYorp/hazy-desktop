@@ -93,6 +93,11 @@
     return cm.context_description || cm.title || "";
   }
 
+  function contextUri() {
+    const d = Spicetify.Player.data || safe(() => Spicetify.Player.origin._state, null) || {};
+    return (d.context && d.context.uri) || d.context_uri || "";
+  }
+
   function sendState() {
     const item = currentItem();
     if (!item) diag();
@@ -106,6 +111,7 @@
       volume: safe(() => P.getVolume(), 1),          // 0..1
       heart: currentLiked(),
       contextName: contextName(),
+      contextUri: contextUri(),
       extVersion: 3,
       bridgeVersion: BRIDGE_VERSION,
       sentAt: Date.now(),
@@ -423,10 +429,31 @@
     try { P.playUri(msg.uri); } catch (e) { log("play failed", e); }
   }
 
+  // Play from where the widgets show it: the song Spotify has loaded, or (when it has nothing
+  // loaded, or a specific song was clicked) the one the app remembered, in its playlist if possible.
+  async function resume(msg) {
+    if (!msg.exact && currentItem()) { if (!safe(() => P.isPlaying(), false)) P.togglePlay(); return; }
+    const api = Spicetify.Platform && Spicetify.Platform.PlayerAPI;
+    const play = (uri, opts) => (api && typeof api.play === "function" ? api.play({ uri }, {}, opts) : P.playUri(uri, {}, opts));
+    try {
+      if (!msg.contextUri) throw new Error("no context");
+      await play(msg.contextUri, { skipTo: msg.uid ? { uri: msg.uri, uid: msg.uid } : { uri: msg.uri } });
+    } catch (e) {
+      try { await play(msg.uri, {}); } catch (e2) { log("resume failed", e2); return; }
+    }
+    if (!(msg.positionMs > 3000)) return;
+    for (let i = 0; i < 20; i++) {
+      await sleep(250);
+      const it = currentItem();
+      if (it && it.uri === msg.uri && safe(() => P.isPlaying(), false)) { P.seek(Math.round(msg.positionMs)); return; }
+    }
+  }
+
   function handleCommand(msg) {
     try {
       switch (msg.action) {
         case "toggle": P.togglePlay(); break;
+        case "resume": resume(msg).then(sendState, (e) => log("resume failed", e)); break;
         case "next": P.next(); break;
         case "prev": P.back(); break;
         case "seek": if (typeof msg.positionMs === "number") P.seek(Math.max(2, Math.round(msg.positionMs))); break;

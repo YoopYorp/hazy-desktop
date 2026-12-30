@@ -5,6 +5,7 @@
 // Runs inside the Electron main process, or standalone with `node server.js` for testing.
 
 const http = require("http");
+const fs = require("fs");
 const { WebSocketServer } = require("ws");
 
 const LRC_STAMP = /\[(\d+):(\d+(?:\.\d+)?)\]/g;
@@ -54,7 +55,7 @@ async function lrclib(meta) {
   return { source: "LRCLIB", data: { Type: "Static", Lines: hit.plainLyrics.split(/\r?\n/).map((Text) => ({ Text })) } };
 }
 
-function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onError = () => {}, getBridge = null, onLoaderStatus = () => {}, onLog = () => {} } = {}) {
+function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onError = () => {}, getBridge = null, onLoaderStatus = () => {}, onLog = () => {}, memoryFile = null, openSpotify = () => {} } = {}) {
   const server = http.createServer((req, res) => {
     const path = (req.url || "").split("?")[0];
     if (path === "/bridge.js" && getBridge) {
@@ -78,6 +79,67 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
   let loaderState = "not seen yet";
   let lastPlayingAt = 0;
   let loggedTrack;
+  let hasLiveTrack = false; // Spotify itself has a song loaded right now
+  let pendingPlay = null;   // play was pressed while Spotify was closed: sent once it's up
+
+  // ---- the last song, kept so the widgets show it paused (like Spotify does) instead of going
+  // blank while Spotify is closed, still starting, or has nothing loaded
+  if (memoryFile) {
+    try {
+      const m = JSON.parse(fs.readFileSync(memoryFile, "utf8"));
+      if (m.state && m.state.track && m.state.track.uri) {
+        last.state = { ...m.state, isPlaying: false };
+        if (m.queue && Array.isArray(m.queue.items)) last.queue = m.queue;
+        if (m.lyrics && m.lyrics.uri === m.state.track.uri) { last.lyrics = m.lyrics; lyricsInfo = m.lyrics.info || null; }
+      }
+    } catch (e) { /* nothing remembered yet */ }
+  }
+  let saveTimer = null, savedKey = "", savedAt = 0;
+  function saveNow() {
+    clearTimeout(saveTimer); saveTimer = null;
+    if (!memoryFile || !(last.state && last.state.track)) return;
+    savedAt = Date.now();
+    try {
+      fs.writeFileSync(memoryFile + ".tmp", JSON.stringify({ state: last.state, queue: last.queue, lyrics: last.lyrics }));
+      fs.renameSync(memoryFile + ".tmp", memoryFile);
+    } catch (e) { onLog("couldn't save the last song:", e.message); }
+  }
+  // state arrives every second: save when something changes, and the position every 15 s
+  function remember() {
+    const s = last.state;
+    const key = [s && s.track && s.track.uri, s && s.isPlaying, last.queue && last.queue.items.length, last.lyrics && last.lyrics.uri].join("|");
+    if (key === savedKey && Date.now() - savedAt < 15000) return;
+    savedKey = key;
+    if (!saveTimer) saveTimer = setTimeout(saveNow, 1000);
+  }
+  const paused = () => ({ ...last.state, isPlaying: false, sentAt: Date.now() });
+  const remembered = () => !!(last.state && last.state.track);
+
+  function sendPlay(item) {
+    const s = last.state || {};
+    const target = item ? { uri: item.uri, uid: item.uid, positionMs: 0, exact: true } : { uri: s.track && s.track.uri, positionMs: s.positionMs || 0 };
+    if (spotify && spotify.readyState === 1 && target.uri) spotify.send(JSON.stringify({ type: "command", action: "resume", contextUri: s.contextUri || "", ...target }));
+  }
+  function flushPendingPlay() {
+    if (!pendingPlay) return;
+    const p = pendingPlay;
+    pendingPlay = null;
+    if (Date.now() - p.at < 90000) sendPlay(p.item);
+  }
+
+  function onCommand(msg) {
+    const up = spotify && spotify.readyState === 1;
+    if (up && msg.action === "toggle" && !hasLiveTrack && remembered()) return sendPlay(null);
+    if (up) return spotify.send(JSON.stringify(msg));
+    if (!remembered()) return;
+    if (msg.action === "toggle" || msg.action === "playItem") {
+      // Spotify is closed: open it, then carry on from here
+      const opening = pendingPlay && Date.now() - pendingPlay.at < 15000;
+      pendingPlay = { at: Date.now(), item: msg.action === "playItem" ? msg : null };
+      if (!opening) { onLog("play pressed while Spotify is closed - opening it"); openSpotify(); }
+    }
+    broadcast(last.state = paused()); // nothing changed yet, so undo the widget's instant feedback
+  }
 
   const broadcast = (msg) => {
     const data = JSON.stringify(msg);
@@ -118,6 +180,7 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
     last.lyrics = { type: "lyrics", uri: msg.uri, lyrics, info };
     lyricsInfo = info;
     broadcast(last.lyrics);
+    remember();
   }
 
   function onSpotify(ws) {
@@ -125,17 +188,26 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
     spotify = ws;
     broadcast({ type: "status", spotify: true });
     onStatus(true);
+    hasLiveTrack = false;
+    // Spotify puts its last song back a few seconds after opening; if it doesn't, start it ourselves
+    setTimeout(() => { if (spotify === ws) flushPendingPlay(); }, 8000);
     ws.on("message", (data) => {
       let msg;
       try { msg = JSON.parse(data); } catch (e) { return; }
       if (msg.type === "state" || msg.type === "queue") {
-        last[msg.type] = msg;
+        if (msg.type === "state") {
+          hasLiveTrack = !!msg.track;
+          if (hasLiveTrack) flushPendingPlay();
+        }
         if (msg.type === "state" && msg.isPlaying) lastPlayingAt = Date.now();
         if (msg.type === "state") {
           const t = msg.track ? `${msg.track.name} – ${(msg.track.artists || []).join(", ")}` : "none";
           if (t !== loggedTrack) { loggedTrack = t; onLog("spotify track:", t, msg.isPlaying ? "(playing)" : "(paused)"); }
         }
-        broadcast(msg);
+        if (hasLiveTrack || !remembered()) last[msg.type] = msg;
+        else if (msg.type === "state") last.state = paused();
+        broadcast(last[msg.type] || msg);
+        if (hasLiveTrack) remember();
         if (msg.type === "state" && (msg.extVersion || 1) !== extVersion) { extVersion = msg.extVersion || 1; onStatus(true, extVersion); }
       }
       else if (msg.type === "lyrics") resolveLyrics(msg);
@@ -145,6 +217,8 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
       if (spotify !== ws) return;
       spotify = null;
       extVersion = 0;
+      hasLiveTrack = false;
+      if (remembered()) { broadcast(last.state = paused()); saveNow(); }
       broadcast({ type: "status", spotify: false });
       onStatus(false, 0);
     });
@@ -157,7 +231,7 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
     ws.on("message", (data) => {
       let msg;
       try { msg = JSON.parse(data); } catch (e) { return; }
-      if (msg.type === "command" && spotify && spotify.readyState === 1) spotify.send(JSON.stringify(msg));
+      if (msg.type === "command") onCommand(msg);
     });
     ws.on("close", () => widgets.delete(ws));
   }
@@ -194,7 +268,7 @@ function createRelay({ port = 8790, host = "127.0.0.1", onStatus = () => {}, onE
     isSpotifyConnected: () => !!spotify,
     getStatus: () => ({ spotify: !!spotify, extVersion, lyrics: lyricsInfo, loader: loaderState,
       playing: !!(spotify && last.state && last.state.isPlaying), lastPlayingAt }),
-    close: () => { for (const w of widgets) w.terminate(); if (spotify) spotify.terminate(); wss.close(); server.close(); },
+    close: () => { saveNow(); for (const w of widgets) w.terminate(); if (spotify) spotify.terminate(); wss.close(); server.close(); },
   };
 }
 

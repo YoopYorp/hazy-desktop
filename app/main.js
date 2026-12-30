@@ -637,6 +637,8 @@ app.whenReady().then(() => {
   else for (const key of Object.keys(WIDGETS)) config.widgets[key] = config.widgets[key] || { visible: true }; // positions follow once the monitor shows up
 
   relay = createRelay({
+    memoryFile: path.join(app.getPath("userData"), "last-played.json"),
+    openSpotify,
     getBridge: () => ({ version: APP_VERSION, code: bridgeCode() }),
     onStatus: (up, version) => {
       if (up !== spotifyConnected || (version !== undefined && version !== extVersion)) logLine("spotify bridge:", up ? "connected" : "disconnected", version ? "v" + version : "");

@@ -37,7 +37,7 @@ const WIDGETS = {
 const TINTS = { None: 0, Light: 0.18, Medium: 0.32, Strong: 0.5 };
 
 const configPath = () => path.join(app.getPath("userData"), "layout.json");
-let config = { displayId: null, tint: 0.18, lyricsScale: 1, locked: false, hidden: false, desktopLevel: true, widgets: {} };
+let config = { monitor: "second", displayId: null, area: null, tint: 0.18, lyricsScale: 1, locked: false, hidden: false, desktopLevel: true, widgets: {} };
 let settingsWin = null;
 const windows = {};
 let tray = null;
@@ -58,11 +58,15 @@ function saveConfig() {
   }, 300);
 }
 
+// Which monitor the widgets belong on. "second" (the default) means a non-main monitor, and
+// only that: the second screen comes and goes (it's a stream that isn't there while it shows
+// something else), so when it's missing the widgets wait, hidden, instead of using the main one.
+// "main" only happens when it's picked by hand. Returns null while waiting.
 function targetDisplay() {
-  const all = screen.getAllDisplays();
-  return all.find((d) => d.id === config.displayId) ||
-         all.find((d) => d.id !== screen.getPrimaryDisplay().id) ||
-         screen.getPrimaryDisplay();
+  const all = screen.getAllDisplays(), primary = screen.getPrimaryDisplay();
+  if (config.monitor === "main") return primary;
+  const others = all.filter((d) => d.id !== primary.id);
+  return others.find((d) => d.id === config.displayId) || others[0] || null; // a stream can come back with a new id
 }
 
 function defaultLayout(display) {
@@ -76,19 +80,68 @@ function defaultLayout(display) {
   return { main: { ...main, visible: true }, queue: { ...queue, visible: true }, playbar: { ...playbar, visible: true } };
 }
 
-function ensureLayout(reset) {
-  const display = targetDisplay();
-  config.displayId = display.id;
+const centreIn = (w, b) => {
+  const x = w.x + w.width / 2, y = w.y + w.height / 2;
+  return x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height;
+};
+
+// config.widgets holds the layout as arranged on a monitor whose work area was config.area.
+function ensureLayout(display, reset) {
   const defaults = defaultLayout(display);
+  if (!config.area) config.area = { ...display.workArea }; // layout saved by a version before 1.3.2
   for (const key of Object.keys(WIDGETS)) {
     const w = config.widgets[key];
-    const onScreen = w && screen.getAllDisplays().some((d) => {
-      const b = d.workArea;
-      return w.x < b.x + b.width && w.x + w.width > b.x && w.y < b.y + b.height && w.y + w.height > b.y;
-    });
-    if (reset || !w || !onScreen) config.widgets[key] = defaults[key];
+    if (reset || !w || !(w.width > 0) || !centreIn(w, config.area)) {
+      config.widgets[key] = { ...defaults[key], visible: !w || w.visible !== false };
+      if (!reset) config.widgets[key] = { ...config.widgets[key], ...mapRect(defaults[key], display.workArea, config.area) };
+    }
   }
+  if (reset) config.area = { ...display.workArea };
   saveConfig();
+}
+
+// same place on the monitor, even if it came back at another position or resolution
+function mapRect(r, from, to) {
+  const sx = to.width / from.width, sy = to.height / from.height;
+  return {
+    x: Math.round(to.x + (r.x - from.x) * sx), y: Math.round(to.y + (r.y - from.y) * sy),
+    width: Math.round(r.width * sx), height: Math.round(r.height * sy),
+  };
+}
+
+const boundsOn = (key, display) => {
+  const b = mapRect(config.widgets[key], config.area, display.workArea), [minW, minH] = WIDGETS[key].min;
+  return { ...b, width: Math.max(minW, b.width), height: Math.max(minH, b.height) };
+};
+const shouldShow = (key) => !config.hidden && config.widgets[key].visible !== false && !!targetDisplay();
+
+// Put every widget where it belongs, or hide them all while their monitor isn't there.
+let placedOn;
+function placeWidgets(reset) {
+  const display = targetDisplay();
+  if (display) ensureLayout(display, reset);
+  const now = display ? `${display.id} ${JSON.stringify(display.workArea)}` : "none";
+  if (now !== placedOn) logLine("monitor:", display ? now : "second monitor not connected - widgets hidden until it is");
+  placedOn = now;
+  each((win, key) => {
+    if (display) {
+      const b = boundsOn(key, display);
+      win.setBounds(b);
+      win.setBounds(b); // again: the first one can be off when the monitors' scaling differs
+    }
+    if (!shouldShow(key)) win.hide();
+    else if (!win.isVisible()) { win.showInactive(); pinToDesktop(win); }
+  });
+  buildMenu();
+  sendSettingsState();
+}
+
+// Monitors change in bursts (added, moved, resized): hide straight away, place once it settles.
+let displayTimer = null;
+function onDisplaysChanged() {
+  if (!targetDisplay()) each((win) => win.hide());
+  clearTimeout(displayTimer);
+  displayTimer = setTimeout(() => placeWidgets(false), 700);
 }
 
 // ---------------------------------------------------------------- desktop-level pinning (Win32)
@@ -125,9 +178,10 @@ function pinToDesktop(win) {
 // ---------------------------------------------------------------- widget windows
 function createWidget(key) {
   const spec = WIDGETS[key];
-  const b = config.widgets[key];
+  const display = targetDisplay();
+  const b = display ? boundsOn(key, display) : { width: spec.min[0], height: spec.min[1] }; // hidden until its monitor is there
   const win = new BrowserWindow({
-    x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.width), height: Math.round(b.height),
+    ...b,
     minWidth: spec.min[0], minHeight: spec.min[1],
     frame: false, transparent: true, backgroundColor: "#00000000", hasShadow: false,
     resizable: false, maximizable: false, minimizable: false, fullscreenable: false,
@@ -141,7 +195,7 @@ function createWidget(key) {
     win.webContents.send("edit-mode", editMode);
   });
   win.once("ready-to-show", () => {
-    if (!config.hidden && b.visible !== false) win.showInactive();
+    if (shouldShow(key)) win.showInactive();
     pinToDesktop(win);
     applyLock(win);
   });
@@ -154,7 +208,11 @@ function createWidget(key) {
 function rememberBounds(key) {
   const win = windows[key];
   if (!win || win.isDestroyed()) return;
-  config.widgets[key] = { ...config.widgets[key], ...win.getBounds() };
+  const display = targetDisplay();
+  if (!display) return; // Windows shuffling windows around while the monitor is away
+  const b = win.getBounds();
+  if (!centreIn(b, display.workArea)) { win.setBounds(boundsOn(key, display)); return; } // dragged off its monitor: put it back
+  config.widgets[key] = { ...config.widgets[key], ...mapRect(b, display.workArea, config.area) };
   saveConfig();
 }
 
@@ -169,7 +227,7 @@ function setHidden(hidden) {
   config.hidden = hidden;
   each((win, key) => {
     if (hidden) win.hide();
-    else if (config.widgets[key].visible !== false) { win.showInactive(); pinToDesktop(win); }
+    else if (shouldShow(key)) { win.showInactive(); pinToDesktop(win); }
   });
   saveConfig();
   buildMenu();
@@ -193,22 +251,26 @@ function setWidgetVisible(key, visible) {
   config.widgets[key].visible = visible;
   const win = windows[key];
   if (win && !win.isDestroyed()) {
-    if (visible && !config.hidden) { win.showInactive(); pinToDesktop(win); } else win.hide();
+    if (shouldShow(key)) { win.showInactive(); pinToDesktop(win); } else win.hide();
   }
   saveConfig();
   buildMenu();
 }
 
 function moveToDisplay(display) {
-  config.displayId = display.id;
-  ensureLayout(true);
-  each((win, key) => win.setBounds(config.widgets[key]));
-  buildMenu();
+  config.monitor = display.id === screen.getPrimaryDisplay().id ? "main" : "second";
+  if (config.monitor === "second") config.displayId = display.id;
+  placeWidgets(true);
+}
+
+function useSecondMonitor() { // also while it isn't connected
+  config.monitor = "second";
+  placeWidgets(!!targetDisplay());
+  saveConfig();
 }
 
 function resetLayout() {
-  ensureLayout(true);
-  each((win, key) => win.setBounds(config.widgets[key]));
+  placeWidgets(true);
 }
 
 // resizing is done by the page (transparent windows can't use native resize borders)
@@ -449,7 +511,7 @@ function setSetting(key, value) {
     case "edit": setEditMode(!!value); break;
     case "locked": config.locked = !!value; each(applyLock); break;
     case "desktopLevel": config.desktopLevel = !!value; if (value) each(pinToDesktop); break;
-    case "display": { const d = screen.getAllDisplays().find((x) => x.id === Number(value)); if (d) moveToDisplay(d); break; }
+    case "display": { if (value === "second") { useSecondMonitor(); break; } const d = screen.getAllDisplays().find((x) => x.id === Number(value)); if (d) moveToDisplay(d); break; }
     case "openAtLogin": app.setLoginItemSettings({ openAtLogin: !!value }); break;
   }
   saveConfig();
@@ -458,13 +520,16 @@ function setSetting(key, value) {
 }
 
 function settingsState() {
-  const primary = screen.getPrimaryDisplay().id;
+  const primary = screen.getPrimaryDisplay().id, target = targetDisplay();
   return {
     tint: config.tint, lyricsScale: config.lyricsScale || 1, locked: config.locked, hidden: config.hidden,
-    desktopLevel: config.desktopLevel, editMode, displayId: config.displayId,
+    desktopLevel: config.desktopLevel, editMode, displayId: target ? target.id : "second",
     openAtLogin: app.getLoginItemSettings().openAtLogin,
     widgets: Object.fromEntries(Object.entries(WIDGETS).map(([k, w]) => [k, { title: w.title, visible: config.widgets[k].visible !== false }])),
-    displays: screen.getAllDisplays().map((d, i) => ({ id: d.id, label: `Display ${i + 1} – ${d.size.width}×${d.size.height}${d.id === primary ? " (main)" : ""}` })),
+    displays: [
+      ...screen.getAllDisplays().map((d, i) => ({ id: d.id, label: `Display ${i + 1} – ${d.size.width}×${d.size.height}${d.id === primary ? " (main)" : ""}` })),
+      ...(screen.getAllDisplays().length < 2 ? [{ id: "second", label: "Second monitor (not connected)" }] : []),
+    ],
     tints: TINTS, hotkeys: { hide: HIDE_HOTKEY, edit: EDIT_HOTKEY },
     status: relay ? relay.getStatus() : { spotify: false, extVersion: 0, lyrics: null },
     version: APP_VERSION, updateStatus, extensionStatus,
@@ -477,7 +542,7 @@ function sendSettingsState() {
 
 function openSettings() {
   if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.show(); settingsWin.focus(); return; }
-  const d = targetDisplay().workArea;
+  const d = (targetDisplay() || screen.getPrimaryDisplay()).workArea;
   settingsWin = new BrowserWindow({
     width: 560, height: 760, x: Math.round(d.x + (d.width - 560) / 2), y: Math.round(d.y + (d.height - 760) / 2),
     title: "Hazy Desktop – Settings", backgroundColor: "#15121f", autoHideMenuBar: true, resizable: true, minWidth: 460, minHeight: 500,
@@ -520,11 +585,12 @@ function trayIcon() {
 
 function buildMenu() {
   if (!tray) return;
-  const displays = screen.getAllDisplays();
+  const displays = screen.getAllDisplays(), target = targetDisplay();
   const menu = Menu.buildFromTemplate([
     { label: !spotifyConnected ? "Spotify not connected"
         : extVersion > 0 && extVersion < 3 ? "Spotify connected – old extension (updating…)"
         : "Spotify connected", enabled: false },
+    ...(target ? [] : [{ label: "Waiting for the second monitor", enabled: false }]),
     { type: "separator" },
     { label: "Settings…", click: openSettings },
     { type: "separator" },
@@ -545,10 +611,10 @@ function buildMenu() {
     },
     {
       label: "Monitor",
-      submenu: displays.map((d, i) => ({
+      submenu: [...displays.map((d, i) => ({
         label: `Display ${i + 1} (${d.size.width}×${d.size.height})${d.id === screen.getPrimaryDisplay().id ? " – main" : ""}`,
-        type: "radio", checked: d.id === config.displayId, click: () => moveToDisplay(d),
-      })),
+        type: "radio", checked: !!target && d.id === target.id, click: () => moveToDisplay(d),
+      })), ...(displays.length < 2 ? [{ label: "Second monitor (not connected)", type: "radio", checked: !target, click: useSecondMonitor }] : [])],
     },
     { label: "Reset layout", click: resetLayout },
     { label: "Stay on desktop (behind windows, survives Win+D)", type: "checkbox", checked: config.desktopLevel,
@@ -566,7 +632,9 @@ function buildMenu() {
 // ---------------------------------------------------------------- startup
 app.whenReady().then(() => {
   loadConfig();
-  ensureLayout(false);
+  const display = targetDisplay();
+  if (display) ensureLayout(display, false);
+  else for (const key of Object.keys(WIDGETS)) config.widgets[key] = config.widgets[key] || { visible: true }; // positions follow once the monitor shows up
 
   relay = createRelay({
     getBridge: () => ({ version: APP_VERSION, code: bridgeCode() }),
@@ -609,8 +677,8 @@ app.whenReady().then(() => {
   setTimeout(checkForUpdates, process.env.HAZY_GH_API ? 3000 : 15000); // shortly after start…
   setInterval(checkForUpdates, 60 * 60 * 1000);                       // …and every hour
 
-  screen.on("display-removed", () => { ensureLayout(false); each((win, key) => win.setBounds(config.widgets[key])); buildMenu(); });
-  screen.on("display-added", buildMenu);
+  placeWidgets(false);
+  for (const ev of ["display-added", "display-removed", "display-metrics-changed"]) screen.on(ev, onDisplaysChanged);
 });
 
 app.on("second-instance", () => setHidden(false));

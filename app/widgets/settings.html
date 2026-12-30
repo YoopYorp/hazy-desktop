@@ -142,7 +142,7 @@
   $("scale").addEventListener("input", (e) => { $("scaleVal").textContent = Math.round(e.target.value * 100) + "%"; H.setSetting("lyricsScale", Number(e.target.value)); });
   $("widgets").addEventListener("change", (e) => { const k = e.target.dataset.widget; if (k) H.setSetting("widget", { key: k, visible: e.target.checked }); });
   for (const k of ["hidden", "locked", "desktopLevel", "openAtLogin"]) $(k).addEventListener("change", (e) => H.setSetting(k, e.target.checked));
-  $("display").addEventListener("change", (e) => H.setSetting("display", Number(e.target.value)));
+  $("display").addEventListener("change", (e) => H.setSetting("display", e.target.value === "second" ? "second" : Number(e.target.value)));
   $("edit").addEventListener("click", () => H.setSetting("edit", !(S && S.editMode)));
   $("reset").addEventListener("click", () => H.action("reset"));
   $("spotify").addEventListener("click", () => H.action("open-spotify"));

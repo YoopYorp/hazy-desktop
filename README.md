@@ -8,7 +8,8 @@ lyrics rendered word-by-word the way [Spicy Lyrics](https://github.com/Spikerko/
 - **Play bar** – shuffle, previous, play/pause, next, repeat, like, seek, volume
 
 Each widget is its own transparent window that sits on the desktop behind your other
-windows, on whichever monitor you choose.
+windows, on whichever monitor you choose. By default that's the second one; while it isn't
+connected the widgets stay hidden rather than moving to the main monitor.
 
 ## How it works
 

@@ -150,10 +150,15 @@ try {
   if (process.platform === "win32") {
     const koffi = require("koffi");
     const user32 = koffi.load("user32.dll");
+    const dwmapi = koffi.load("dwmapi.dll");
     win32 = {
       SetWindowPos: user32.func("bool __stdcall SetWindowPos(intptr_t hWnd, intptr_t after, int x, int y, int cx, int cy, uint32_t flags)"),
       FindWindowW: user32.func("intptr_t __stdcall FindWindowW(str16 cls, str16 name)"),
       SetWindowLongPtrW: user32.func("intptr_t __stdcall SetWindowLongPtrW(intptr_t hWnd, int idx, intptr_t value)"),
+      GetWindow: user32.func("intptr_t __stdcall GetWindow(intptr_t hWnd, uint32_t cmd)"),
+      IsWindowVisible: user32.func("bool __stdcall IsWindowVisible(intptr_t hWnd)"),
+      IsIconic: user32.func("bool __stdcall IsIconic(intptr_t hWnd)"),
+      DwmGetWindowAttribute: dwmapi.func("int32_t __stdcall DwmGetWindowAttribute(intptr_t hWnd, uint32_t attr, _Out_ int32_t *value, uint32_t size)"),
     };
   }
 } catch (e) { console.warn("Win32 helpers unavailable:", e.message); win32 = null; }
@@ -173,6 +178,36 @@ function pinToDesktop(win) {
     // bottom of the z-order: behind every normal window
     win32.SetWindowPos(hwnd, 1 /* HWND_BOTTOM */, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010 /* NOMOVE|NOSIZE|NOACTIVATE */);
   } catch (e) { console.warn("pin failed:", e.message); }
+}
+
+// Other programs can change the window order without the widgets ever getting (or losing) focus:
+// Claude's computer use, for one, hides every open app and shows them all again when it's done,
+// which leaves the widgets on top. So look at where they really are, and send them back down.
+function isAboveAWindow(hwnd, own) {
+  const desktop = win32.FindWindowW("Progman", null);
+  let h = hwnd;
+  for (let i = 0; i < 2000 && (h = win32.GetWindow(h, 2 /* GW_HWNDNEXT: the one below */)); i++) {
+    if (h === desktop) return false;
+    if (own.has(h) || !win32.IsWindowVisible(h) || win32.IsIconic(h)) continue;
+    const cloaked = [0]; // "visible" but not on screen: suspended Store apps, other virtual desktops
+    win32.DwmGetWindowAttribute(h, 14 /* DWMWA_CLOAKED */, cloaked, 4);
+    if (!cloaked[0]) return true;
+  }
+  return false;
+}
+
+function keepBehind() {
+  if (!win32 || !config.desktopLevel || editMode) return;
+  try {
+    const own = new Set();
+    each((win) => own.add(hwndOf(win)));
+    each((win) => { if (win.isVisible() && isAboveAWindow(hwndOf(win), own)) pinToDesktop(win); });
+  } catch (e) { console.warn("order check failed:", e.message); }
+}
+
+let orderTimer = null;
+function orderChanged() { // these come in bursts: one check once they've settled
+  if (!orderTimer) orderTimer = setTimeout(() => { orderTimer = null; keepBehind(); }, 50);
 }
 
 // ---------------------------------------------------------------- widget windows
@@ -200,6 +235,7 @@ function createWidget(key) {
     applyLock(win);
   });
   win.on("blur", () => pinToDesktop(win));
+  if (win32) win.hookWindowMessage(0x0047 /* WM_WINDOWPOSCHANGED: shown, raised, moved */, orderChanged);
   win.on("moved", () => rememberBounds(key));
   win.on("closed", () => { delete windows[key]; });
   windows[key] = win;
@@ -679,6 +715,7 @@ app.whenReady().then(() => {
   setTimeout(checkForUpdates, process.env.HAZY_GH_API ? 3000 : 15000); // shortly after start…
   setInterval(checkForUpdates, 60 * 60 * 1000);                       // …and every hour
 
+  if (win32) setInterval(keepBehind, 1000); // for when another window is put below the widgets instead
   placeWidgets(false);
   for (const ev of ["display-added", "display-removed", "display-metrics-changed"]) screen.on(ev, onDisplaysChanged);
 });
